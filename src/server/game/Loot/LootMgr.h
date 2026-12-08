@@ -255,7 +255,8 @@ public:
     // Adds an entry to the group (at loading stage)
     void AddEntry(LootStoreItem* item);
     // Rolls for every item in the template and adds the rolled items the the loot
-    void Process(Loot& loot, LootStore const& store, uint16 lootMode, Player const* player, uint8 groupId = 0, bool isTopLevel = true) const;
+    void Process(Loot& loot, LootStore const& store, uint16 lootMode, Player const* player,
+        uint8 groupId = 0, bool isTopLevel = true, bool personal = false) const;
     void CopyConditions(ConditionList conditions);
     bool CopyConditions(LootItem* li, uint32 conditionLootId = 0) const;
 
@@ -391,7 +392,9 @@ struct Loot
     // Inserts the item into the loot (called by LootTemplate processors)
     void AddItem(LootStoreItem const& item);
 
-    LootItem* LootItemInSlot(uint32 lootslot, Player* player, QuestItem** qitem = nullptr, QuestItem** ffaitem = nullptr, QuestItem** conditem = nullptr);
+    LootItem* LootItemInSlot(uint32 lootslot, Player* player, QuestItem** qitem = nullptr,
+                             QuestItem** ffaitem = nullptr, QuestItem** conditem = nullptr,
+                             bool checkAllowed = true);
     uint32 GetMaxSlotInLootFor(Player* player) const;
     [[nodiscard]] bool hasItemForAll() const;
     bool hasItemFor(Player* player) const;
