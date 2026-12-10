@@ -3157,13 +3157,7 @@ void AuraEffect::HandleAuraModDisarm(AuraApplication const* aurApp, uint8 mode, 
             {
                 player->_ApplyWeaponDamage(slot, pItem->GetTemplate(), nullptr, !apply);
                 if (!apply) // apply case already handled on item dependent aura removal (if any)
-                {
                     player->UpdateWeaponDependentAuras(attackType);
-                    // A weapon swapped in while disarmed had its expertise computed without it.
-                    // Ghost Wolf hides the weapon from expertise, so recomputing there would drop its bonus
-                    if (!player->IsInFeralForm())
-                        player->UpdateExpertise(attackType);
-                }
             }
         }
     }
@@ -6135,7 +6129,8 @@ void AuraEffect::HandlePeriodicTriggerSpellAuraTick(Unit* target, Unit* caster) 
                                     if (!creature->GetCreatureTemplate()->SkinLootId)
                                         return;
 
-                                    player->AutoStoreLoot(creature->GetCreatureTemplate()->SkinLootId, LootTemplates_Skinning, true);
+                                    player->AutoStoreLoot(creature->GetCreatureTemplate()->SkinLootId,
+                                        LootTemplates_Skinning, true, creature);
 
                                     creature->DespawnOrUnsummon();
                                 }

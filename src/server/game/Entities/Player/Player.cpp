@@ -31,6 +31,7 @@
 #include "BattlegroundMgr.h"
 #include "CellImpl.h"
 #include "Channel.h"
+#include "ChannelMgr.h"
 #include "CharacterCache.h"
 #include "CharacterDatabaseCleaner.h"
 #include "CharmInfo.h"
@@ -5055,11 +5056,15 @@ void Player::LeftChannel(Channel* c)
 
 void Player::CleanupChannels()
 {
+    ChannelMgr* cMgr = ChannelMgr::forTeam(GetTeamId());
     while (!m_channels.empty())
     {
         Channel* ch = *m_channels.begin();
         m_channels.erase(m_channels.begin());               // remove from player's channel list
-        ch->LeaveChannel(this, false);                     // not send to client, not remove from player's channel list
+        std::string const name = ch->GetName();
+        ch->LeaveChannel(this, false);                      // not send to client, not remove from player's channel list
+        if (cMgr)
+            cMgr->LeftChannel(name);
     }
 }
 
@@ -8436,7 +8441,8 @@ void Player::SendLoot(ObjectGuid guid, LootType loot_type)
             else if (loot_type == LOOT_SKINNING)
             {
                 loot->clear();
-                loot->FillLoot(creature->GetCreatureTemplate()->SkinLootId, LootTemplates_Skinning, this, true);
+                loot->FillLoot(creature->GetCreatureTemplate()->SkinLootId, LootTemplates_Skinning, this, true,
+                    false, LOOT_MODE_DEFAULT, creature);
                 permission = OWNER_PERMISSION;
 
                 //Inform instance if creature is skinned.
@@ -9852,13 +9858,11 @@ void Player::Whisper(std::string_view text, Language language, Player* target, b
     }
 
     // announce afk or dnd message
-    if (target->isAFK())
+    if (target->isAFK() || target->isDND())
     {
-        ChatHandler(GetSession()).PSendSysMessage(LANG_PLAYER_AFK, target->GetName(), target->autoReplyMsg);
-    }
-    else if (target->isDND())
-    {
-        ChatHandler(GetSession()).PSendSysMessage(LANG_PLAYER_DND, target->GetName(), target->autoReplyMsg);
+        ChatHandler::BuildChatPacket(data, target->isAFK() ? CHAT_MSG_AFK : CHAT_MSG_DND, LANG_UNIVERSAL,
+                                     target, this, target->autoReplyMsg);
+        SendDirectMessage(&data);
     }
 }
 
@@ -13855,10 +13859,11 @@ bool Player::IsBaseRuneSlotsOnCooldown(RuneType runeType) const
     return true;
 }
 
-void Player::AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore const& store, bool broadcast)
+void Player::AutoStoreLoot(uint8 bag, uint8 slot, uint32 loot_id, LootStore const& store, bool broadcast,
+    WorldObject* lootSource)
 {
     Loot loot;
-    loot.FillLoot (loot_id, store, this, true);
+    loot.FillLoot (loot_id, store, this, true, false, LOOT_MODE_DEFAULT, lootSource);
 
     uint32 max_slot = loot.GetMaxSlotInLootFor(this);
     for (uint32 i = 0; i < max_slot; ++i)
