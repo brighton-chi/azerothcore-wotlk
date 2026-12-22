@@ -525,7 +525,13 @@ public:
     std::string GetPlayerInfo() const;
 
     uint32 GetCurrentVendor() const { return m_currentVendorEntry; }
-    void SetCurrentVendor(uint32 vendorEntry) { m_currentVendorEntry = vendorEntry; }
+    // The vendor whose list was sent last; GetCurrentVendor() is the list entry it was sent with (0 for its own list)
+    ObjectGuid GetCurrentVendorGuid() const { return _currentVendorGuid; }
+    void SetCurrentVendor(ObjectGuid vendorGuid, uint32 vendorEntry)
+    {
+        _currentVendorGuid = vendorGuid;
+        m_currentVendorEntry = vendorEntry;
+    }
 
     ObjectGuid::LowType GetGuidLow() const;
     void SetSecurity(AccountTypes security) { _security = security; }
@@ -602,7 +608,8 @@ public:
     void SendShowBank(ObjectGuid guid);
     bool CanOpenMailBox(ObjectGuid guid);
     void SendShowMailBox(ObjectGuid guid);
-    void SendMailList();
+    void SendMailList(bool keepShownOrder = false);
+    void ScheduleMailListRefill(uint32 removedMailId);
     void SendTabardVendorActivate(ObjectGuid guid);
     void SendSpiritResurrect();
     void SendBindPoint(Creature* npc);
@@ -1412,11 +1419,14 @@ private:
     std::atomic<std::size_t> _recvQueueBytes{0};
     std::vector<WorldPacket*> _farTeleportDeferredPackets;
     uint32 m_currentVendorEntry;
+    ObjectGuid _currentVendorGuid;
     ObjectGuid m_currentBankerGUID;
     uint32 _offlineTime;
     bool _kicked;
     // Packets cooldown
     time_t _calendarEventCreationCooldown;
+    uint32 _mailListRefillTimer;
+    std::vector<uint32> _shownMailIds;
 
     // Addon Message count for Metric
     std::atomic<uint32> _addonMessageReceiveCount;
