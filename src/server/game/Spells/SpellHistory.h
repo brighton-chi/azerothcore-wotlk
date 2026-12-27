@@ -22,7 +22,9 @@
 #include "GameTime.h"
 #include "Optional.h"
 #include "SharedDefines.h"
+#include <atomic>
 #include <map>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -141,6 +143,7 @@ public:
     [[nodiscard]] uint32 GetRemainingCooldown(uint32 spellId) const;
 
     // School lockouts
+    void SetSchoolLockout(SpellSchoolMask schoolMask, uint32 lockoutTime); // only the lock, without the cooldowns
     void LockSpellSchool(SpellSchoolMask schoolMask, uint32 lockoutTime);
     [[nodiscard]] bool IsSchoolLocked(SpellSchoolMask schoolMask) const;
     void ResetSchoolLockouts();
@@ -152,6 +155,7 @@ public:
     void CancelGlobalCooldown(SpellInfo const* spellInfo);
 
     static void GetCooldownDurations(SpellInfo const* spellInfo, uint32 itemId, int32* cooldown, uint32* categoryId, int32* categoryCooldown);
+    [[nodiscard]] static bool IsCooldownStartedOnEvent(SpellInfo const* spellInfo, uint32 itemId);
 
     [[nodiscard]] CooldownStorageType const& GetSpellCooldowns() const { return _spellCooldowns; }
     [[nodiscard]] CooldownStorageType::size_type GetCooldownsSizeForPacket() const { return _spellCooldowns.size(); }
@@ -169,12 +173,21 @@ private:
     [[nodiscard]] CooldownStorageType::iterator FirstCooldownOfSpell(uint32 spellId);
     [[nodiscard]] CooldownStorageType::const_iterator FirstCooldownOfSpell(uint32 spellId) const;
     static uint64 CategoryKey(uint32 categoryId, uint32 spellId, uint32 itemId);
+    // The only way to add an entry: it flags the owner, or Unit::Update would never expire it
+    CooldownEntry& GetOrAddCooldown(SpellCooldownKey const& key);
     void LinkCategoryCooldown(CooldownEntry& entry);
     void UnlinkCategoryCooldown(CooldownEntry const& entry);
     CooldownStorageType::iterator EraseCooldown(CooldownStorageType::iterator itr)
     {
         UnlinkCategoryCooldown(itr->second);
+        ++_cooldownsDirtyGen;
         return _spellCooldowns.erase(itr);
+    }
+
+    [[nodiscard]] bool IsCooldownsDirty() const
+    {
+        uint64 const savedGen = _cooldownsSavedGen ? _cooldownsSavedGen->load(std::memory_order_acquire) : 0;
+        return _cooldownsDirtyGen != savedGen;
     }
 
     Unit* _owner;
@@ -183,6 +196,8 @@ private:
     CategoryCooldownStorageType _categoryCooldowns;
     Clock::time_point _schoolLockouts[MAX_SPELL_SCHOOL];
     GlobalCooldownStorageType _globalCooldowns;
+    uint64 _cooldownsDirtyGen{0};
+    std::shared_ptr<std::atomic<uint64>> _cooldownsSavedGen;
 
     template<class T>
     struct PersistenceHelper { };

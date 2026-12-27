@@ -93,7 +93,8 @@ void SpellMgr::LoadSpellInfoCorrections()
     // Evergrove Druid Transform Crow
     ApplySpellFix({ 38776 }, [](SpellInfo* spellInfo)
     {
-        spellInfo->DurationEntry = sSpellDurationStore.LookupEntry(4); // 120 seconds
+        // The end of the ride (147 seconds) removes it, this is for a ride cut short
+        spellInfo->DurationEntry = sSpellDurationStore.LookupEntry(25); // 180 seconds
     });
 
     ApplySpellFix({
@@ -5245,6 +5246,20 @@ void SpellMgr::LoadSpellInfoCorrections()
     ApplySpellFix({ 54238 }, [](SpellInfo* spellInfo)
     {
         spellInfo->AuraInterruptFlags |= AURA_INTERRUPT_FLAG_CHANGE_MAP;
+    });
+
+    // Create Healthstone (Soulwell)
+    // Cast by the Soulwell, which can't detect invisible players (e.g. during arena preparation)
+    ApplySpellFix({
+        34130,  // Create Master Healthstone
+        34149,  // Create Master Healthstone (Improved Healthstone rank 1)
+        34150,  // Create Master Healthstone (Improved Healthstone rank 2)
+        58890,  // Create Fel Healthstone
+        58896,  // Create Fel Healthstone (Improved Healthstone rank 1)
+        58898   // Create Fel Healthstone (Improved Healthstone rank 2)
+        }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->AttributesEx6 |= SPELL_ATTR6_IGNORE_PHASE_SHIFT;
     });
 
     for (uint32 i = 0; i < GetSpellInfoStoreSize(); ++i)

@@ -22,10 +22,13 @@
 #include "CellImpl.h"
 #include "CharmInfo.h"
 #include "Common.h"
+#include "Creature.h"
+#include "CreatureData.h"
 #include "GameTime.h"
 #include "GridNotifiers.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
+#include "ObjectGuid.h"
 #include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "OutdoorPvPMgr.h"
@@ -34,9 +37,11 @@
 #include "ReputationMgr.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
+#include "SpellAuraDefines.h"
 #include "SpellHistory.h"
 #include "SpellMgr.h"
 #include "Unit.h"
+#include "UpdateFields.h"
 #include "Util.h"
 #include "Vehicle.h"
 #include "WorldPacket.h"
@@ -46,6 +51,7 @@
 //  there is probably some underlying problem with imports which should properly addressed
 //  see: https://github.com/azerothcore/azerothcore-wotlk/issues/9766
 #include "GridNotifiersImpl.h"
+#include <algorithm>
 
 class Aura;
 //
@@ -276,7 +282,7 @@ pAuraEffectHandler AuraEffectHandler[TOTAL_AURAS] =
     &AuraEffect::HandleAuraModIncreaseFlightSpeed,                //210 SPELL_AURA_MOD_FLIGHT_SPEED_NOT_STACKING
     &AuraEffect::HandleAuraModIncreaseFlightSpeed,                //211 SPELL_AURA_MOD_FLIGHT_SPEED_NOT_STACK
     &AuraEffect::HandleAuraModRangedAttackPowerOfStatPercent,     //212 SPELL_AURA_MOD_RANGED_ATTACK_POWER_OF_STAT_PERCENT
-    &AuraEffect::HandleNoImmediateEffect,                         //213 SPELL_AURA_MOD_RAGE_FROM_DAMAGE_DEALT implemented in Unit::RewardRage
+    &AuraEffect::HandleNoImmediateEffect,                         //213 SPELL_AURA_MOD_RAGE_FROM_DAMAGE_DEALT implemented in Unit::CalcRageReward
     &AuraEffect::HandleNULL,                                      //214 Tamed Pet Passive
     &AuraEffect::HandleArenaPreparation,                          //215 SPELL_AURA_ARENA_PREPARATION
     &AuraEffect::HandleModCastingSpeed,                           //216 SPELL_AURA_HASTE_SPELLS
@@ -385,8 +391,9 @@ pAuraEffectHandler AuraEffectHandler[TOTAL_AURAS] =
 AuraEffect::AuraEffect(Aura* base, uint8 effIndex, int32* baseAmount, Unit* caster):
     m_base(base), m_spellInfo(base->GetSpellInfo()),
     m_baseAmount(baseAmount ? * baseAmount : m_spellInfo->Effects[effIndex].BasePoints), m_dieSides(m_spellInfo->Effects[effIndex].DieSides),
-    m_critChance(0), m_pctMods(1.0f), m_oldAmount(0), m_isAuraEnabled(true), m_channelData(nullptr), m_spellmod(nullptr), m_periodicTimer(0), m_amplitude(0), m_tickNumber(0), m_effIndex(effIndex),
-    m_canBeRecalculated(true), m_isPeriodic(false)
+    m_critChance(0), m_pctMods(1.0f), m_oldAmount(0), m_isAuraEnabled(true), m_channelData(nullptr),
+    m_spellmod(nullptr), m_periodicTimer(0), m_amplitude(0), m_tickNumber(0), _nextClientTriggerTime(),
+    m_effIndex(effIndex), m_canBeRecalculated(true), m_isPeriodic(false)
 {
     CalculatePeriodic(caster, true, false);
     CalculatePeriodicData();
@@ -682,6 +689,30 @@ void AuraEffect::CalculatePeriodic(Unit* caster, bool create, bool load)
             }
         }
     }
+
+    // the client casts the first time after a full period, a refresh does not restart its timer
+    if (_nextClientTriggerTime == TimePoint() && GetAuraType() == SPELL_AURA_PERIODIC_TRIGGER_SPELL_FROM_CLIENT)
+        _nextClientTriggerTime = GameTime::Now() + Milliseconds(m_amplitude);
+}
+
+bool AuraEffect::TryConsumeClientPeriodicTrigger()
+{
+    return TryConsumeClientPeriodicTrigger(GameTime::Now());
+}
+
+bool AuraEffect::TryConsumeClientPeriodicTrigger(TimePoint now)
+{
+    if (GetAuraType() != SPELL_AURA_PERIODIC_TRIGGER_SPELL_FROM_CLIENT || !m_isAuraEnabled || m_amplitude <= 0)
+        return false;
+
+    // a cast may arrive a little early
+    Milliseconds const tolerance(std::min(m_amplitude / 4, 100));
+    if (now + tolerance < _nextClientTriggerTime)
+        return false;
+
+    // casts that were held up by lag arrive together, accept those of the last second
+    _nextClientTriggerTime = std::max(_nextClientTriggerTime, now - 1s) + Milliseconds(m_amplitude);
+    return true;
 }
 
 void AuraEffect::CalculateSpellMod()
@@ -1107,7 +1138,7 @@ bool AuraEffect::HasSpellClassMask() const
 void AuraEffect::SendTickImmune(Unit* target, Unit* caster) const
 {
     if (caster)
-        caster->SendSpellDamageImmune(target, m_spellInfo->Id);
+        caster->SendSpellDamageImmune(target, m_spellInfo->Id, true);
 }
 
 namespace
@@ -3096,6 +3127,8 @@ void AuraEffect::HandleFeignDeath(AuraApplication const* aurApp, uint8 mode, boo
 
         target->ClearUnitState(UNIT_STATE_DIED);
     }
+
+    target->ToPlayer()->UpdateFeignDeathTimer();
 }
 
 void AuraEffect::HandleModUnattackable(AuraApplication const* aurApp, uint8 mode, bool apply) const
@@ -3622,9 +3655,7 @@ void AuraEffect::HandleAuraModTotalThreat(AuraApplication const* aurApp, uint8 m
     if (!target->IsAlive() || !target->IsPlayer())
         return;
 
-    Unit* caster = GetCaster();
-    if (caster && caster->IsAlive())
-        caster->GetThreatMgr().UpdateMyTempModifiers();
+    target->GetThreatMgr().UpdateMyTempModifiers();
 }
 
 void AuraEffect::HandleModTaunt(AuraApplication const* aurApp, uint8 mode, bool /*apply*/) const
@@ -3785,8 +3816,6 @@ void AuraEffect::HandleModPossessPet(AuraApplication const* aurApp, uint8 mode, 
             caster->ToPlayer()->PetSpellInitialize();
 
             // Follow owner only if not fighting or owner didn't click "stay" at new location
-            // This may be confusing because pet bar shows "stay" when under the spell but it retains
-            //  the "follow" flag. Player MUST click "stay" while under the spell.
             if (!pet->GetVictim() && !pet->GetCharmInfo()->HasCommandState(COMMAND_STAY))
             {
                 pet->GetMotionMaster()->MoveFollow(caster, PET_FOLLOW_DIST, pet->GetFollowAngle());
@@ -4035,6 +4064,51 @@ void AuraEffect::HandleAuraModStateImmunity(AuraApplication const* aurApp, uint8
         target->RemoveAurasByType(AuraType(GetMiscValue()), ObjectGuid::Empty, GetBase());
 }
 
+namespace
+{
+bool SetsDamageImmuneFlag(AuraEffect const* aurEff)
+{
+    if (!(aurEff->GetMiscValue() & SPELL_SCHOOL_MASK_NORMAL))
+        return false;
+
+    SpellInfo const* spellInfo = aurEff->GetSpellInfo();
+    return spellInfo->Mechanic == MECHANIC_IMMUNE_SHIELD || !spellInfo->HasAura(SPELL_AURA_MOD_STUN);
+}
+
+bool HasDamageImmuneAura(Unit const* target, AuraEffect const* exclude)
+{
+    for (AuraEffect const* aurEff : target->GetAuraEffectsByType(SPELL_AURA_SCHOOL_IMMUNITY))
+        if (aurEff != exclude && SetsDamageImmuneFlag(aurEff))
+            return true;
+
+    return false;
+}
+
+bool HasTemplateImmuneFlag(Unit const* target)
+{
+    Creature const* creature = target->ToCreature();
+    if (!creature)
+        return false;
+
+    if (CreatureData const* data = creature->GetCreatureData(); data && data->unit_flags)
+        return (data->unit_flags & UNIT_FLAG_IMMUNE) != 0;
+
+    CreatureTemplate const* cInfo = creature->GetCreatureTemplate();
+    return cInfo && (cInfo->unit_flags & UNIT_FLAG_IMMUNE) != 0;
+}
+
+void UpdateDamageImmuneFlag(Unit* target, AuraEffect const* aurEff, bool apply)
+{
+    if (!SetsDamageImmuneFlag(aurEff))
+        return;
+
+    if (apply)
+        target->SetUnitFlag(UNIT_FLAG_IMMUNE);
+    else if (!HasDamageImmuneAura(target, aurEff) && !HasTemplateImmuneFlag(target))
+        target->RemoveUnitFlag(UNIT_FLAG_IMMUNE);
+}
+}
+
 void AuraEffect::HandleAuraModSchoolImmunity(AuraApplication const* aurApp, uint8 mode, bool apply) const
 {
     if (!(mode & AURA_EFFECT_HANDLE_REAL))
@@ -4043,6 +4117,7 @@ void AuraEffect::HandleAuraModSchoolImmunity(AuraApplication const* aurApp, uint
     Unit* target = aurApp->GetTarget();
 
     target->ApplySpellImmune(GetId(), IMMUNITY_SCHOOL, GetMiscValue(), (apply));
+    UpdateDamageImmuneFlag(target, this, apply);
 
     if (apply)
         target->GetThreatMgr().EvaluateSuppressed();
@@ -4143,8 +4218,6 @@ void AuraEffect::HandleAuraModResistanceExclusive(AuraApplication const* aurApp,
             {
                 float value = float(GetAmount() - amount);
                 target->HandleStatFlatModifier(UnitMods(UNIT_MOD_RESISTANCE_START + x), BASE_VALUE, value, apply);
-                if (target->IsPlayer() || target->IsPet())
-                    target->UpdateResistanceBuffModsMod(SpellSchools(x));
             }
         }
     }
@@ -4162,8 +4235,6 @@ void AuraEffect::HandleAuraModResistance(AuraApplication const* aurApp, uint8 mo
         if (GetMiscValue() & int32(1 << x))
         {
             target->HandleStatFlatModifier(UnitMods(UNIT_MOD_RESISTANCE_START + x), TOTAL_VALUE, float(GetAmount()), apply);
-            if (target->IsPlayer() || target->IsPet())
-                target->UpdateResistanceBuffModsMod(SpellSchools(x));
         }
     }
 }
@@ -4205,8 +4276,6 @@ void AuraEffect::HandleModResistancePercent(AuraApplication const* aurApp, uint8
                 continue;
 
             target->SetStatPctModifier(UnitMods(UNIT_MOD_RESISTANCE_START + i), TOTAL_PCT, amount);
-            if (target->IsPlayer() || target->IsPet())
-                target->UpdateResistanceBuffModsMod(SpellSchools(i));
         }
     }
 }
@@ -4274,8 +4343,6 @@ void AuraEffect::HandleAuraModStat(AuraApplication const* aurApp, uint8 mode, bo
                     float(spellGroupVal), !apply);
 
             target->HandleStatFlatModifier(UnitMods(UNIT_MOD_STAT_START + i), TOTAL_VALUE, float(GetAmount()), apply);
-            if (target->IsPlayer() || target->IsPet())
-                target->UpdateStatBuffMod(Stats(i));
         }
     }
 }
@@ -4419,8 +4486,6 @@ void AuraEffect::HandleModTotalPercentStat(AuraApplication const* aurApp, uint8 
                 continue;
 
             target->SetStatPctModifier(UnitMods(UNIT_MOD_STAT_START + i), TOTAL_PCT, amount);
-            if (target->IsPlayer() || target->IsPet())
-                target->UpdateStatBuffMod(Stats(i));
         }
     }
 
@@ -4475,6 +4540,14 @@ void AuraEffect::HandleModPowerRegen(AuraApplication const* aurApp, uint8 mode, 
 
     Unit* target = aurApp->GetTarget();
 
+    if (target->IsCreature())
+    {
+        if (GetMiscValue() == POWER_FOCUS)
+            target->ToCreature()->UpdateFocusRegen();
+
+        return;
+    }
+
     if (!target->IsPlayer())
         return;
 
@@ -4483,6 +4556,8 @@ void AuraEffect::HandleModPowerRegen(AuraApplication const* aurApp, uint8 mode, 
         target->ToPlayer()->UpdateManaRegen();
     else if (GetMiscValue() == POWER_ENERGY)
         target->ToPlayer()->UpdateEnergyRegen();
+    else if (GetMiscValue() == POWER_RAGE || GetMiscValue() == POWER_RUNIC_POWER)
+        target->ToPlayer()->UpdatePowerRegenFlatModifier(Powers(GetMiscValue()));
     else if (GetMiscValue() == POWER_RUNE)
         target->ToPlayer()->UpdateRuneRegen(RuneType(GetMiscValueB()));
     // other powers are not immediate effects - implemented in Player::Regenerate, Creature::Regenerate
@@ -5773,15 +5848,13 @@ void AuraEffect::HandleAuraEmpathy(AuraApplication const* aurApp, uint8 mode, bo
 
     Unit* target = aurApp->GetTarget();
 
-    if (!apply)
+    if (apply)
     {
-        // do not remove unit flag if there are more than this auraEffect of that kind on unit on unit
-        if (target->HasAuraType(GetAuraType()))
-            return;
+        if (target->GetCreatureType() == CREATURE_TYPE_BEAST)
+            target->SetDynamicFlag(UNIT_DYNFLAG_SPECIALINFO);
     }
-
-    if (target->GetCreatureType() == CREATURE_TYPE_BEAST)
-        target->ApplyModUInt32Value(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_SPECIALINFO, apply);
+    else if (!target->HasAuraType(GetAuraType()))
+        target->RemoveDynamicFlag(UNIT_DYNFLAG_SPECIALINFO);
 }
 
 void AuraEffect::HandleAuraModFaction(AuraApplication const* aurApp, uint8 mode, bool apply) const
@@ -5914,7 +5987,7 @@ void AuraEffect::HandleAuraOpenStable(AuraApplication const* aurApp, uint8 mode,
         return;
 
     if (apply)
-        target->ToPlayer()->GetSession()->SendStablePet(target->GetGUID());
+        target->ToPlayer()->GetSession()->SendStablePet(ObjectGuid::Empty);
 
     // client auto close stable dialog at !apply aura
 }
@@ -5938,27 +6011,21 @@ void AuraEffect::HandleAuraOverrideSpells(AuraApplication const* aurApp, uint8 m
         return;
 
     Player* target = aurApp->GetTarget()->ToPlayer();
-
-    if (!target || !target->IsInWorld())
+    if (!target)
         return;
 
-    uint32 overrideId = uint32(GetMiscValue());
-
+    // The client builds the bar from this field and OverrideSpellData.dbc, the spells are not learned
     if (apply)
     {
-        target->SetUInt16Value(PLAYER_FIELD_BYTES2, PLAYER_BYTES_2_OVERRIDE_SPELLS_UINT16_OFFSET, overrideId);
-        if (OverrideSpellDataEntry const* overrideSpells = sOverrideSpellDataStore.LookupEntry(overrideId))
-            for (uint8 i = 0; i < MAX_OVERRIDE_SPELL; ++i)
-                if (uint32 spellId = overrideSpells->spellId[i])
-                    target->_addSpell(spellId, SPEC_MASK_ALL, true);
+        target->SetUInt16Value(PLAYER_FIELD_BYTES2, PLAYER_BYTES_2_OVERRIDE_SPELLS_UINT16_OFFSET,
+            uint16(GetMiscValue()));
     }
     else
     {
-        target->SetUInt16Value(PLAYER_FIELD_BYTES2, PLAYER_BYTES_2_OVERRIDE_SPELLS_UINT16_OFFSET, 0);
-        if (OverrideSpellDataEntry const* overrideSpells = sOverrideSpellDataStore.LookupEntry(overrideId))
-            for (uint8 i = 0; i < MAX_OVERRIDE_SPELL; ++i)
-                if (uint32 spellId = overrideSpells->spellId[i])
-                    target->removeSpell(spellId, SPEC_MASK_ALL, true);
+        // this aura is no longer in the list, another one may still need its bar
+        Unit::AuraEffectList const& overrideAuras = target->GetAuraEffectsByType(SPELL_AURA_OVERRIDE_SPELLS);
+        uint16 overrideId = overrideAuras.empty() ? 0 : uint16(overrideAuras.back()->GetMiscValue());
+        target->SetUInt16Value(PLAYER_FIELD_BYTES2, PLAYER_BYTES_2_OVERRIDE_SPELLS_UINT16_OFFSET, overrideId);
     }
 }
 
@@ -5988,10 +6055,7 @@ void AuraEffect::HandleAuraSetVehicle(AuraApplication const* aurApp, uint8 mode,
     target->SendMessageToSet(&data, true);
 
     if (apply)
-    {
-        data.Initialize(SMSG_ON_CANCEL_EXPECTED_RIDE_VEHICLE_AURA, 0);
-        target->ToPlayer()->SendDirectMessage(&data);
-    }
+        target->ToPlayer()->SendOnCancelExpectedVehicleRideAura();
 }
 
 void AuraEffect::HandlePreventResurrection(AuraApplication const* aurApp, uint8 mode, bool apply) const
@@ -6570,21 +6634,15 @@ void AuraEffect::HandlePeriodicHealthLeechAuraTick(Unit* target, Unit* caster) c
     if (dmgInfo.GetDamage())
         procVictim |= PROC_FLAG_TAKEN_DAMAGE;
 
-    if (target->GetHealth() < dmgInfo.GetDamage())
-    {
-        dmgInfo.ModifyDamage(dmgInfo.GetDamage() - target->GetHealth());
-    }
-
-    damage = dmgInfo.GetDamage();
-
     LOG_DEBUG("spells.aura.effect", "PeriodicTick: {} health leech of {} for {} dmg inflicted by {} abs is {}",
                     GetCasterGUID().ToString(), target->GetGUID().ToString(), damage, GetId(), absorb);
     if (caster)
-        caster->SendSpellNonMeleeDamageLog(target, GetSpellInfo(), damage, GetSpellInfo()->GetSchoolMask(), absorb, resist, false, 0, crit);
+        caster->SendSpellNonMeleeDamageLog(target, GetSpellInfo(), damage, GetSpellInfo()->GetSchoolMask(), absorb,
+            resist, true, 0, crit);
 
-    int32 new_damage;
-
-    new_damage = Unit::DealDamage(caster, target, damage, &cleanDamage, DOT, GetSpellInfo()->GetSchoolMask(), GetSpellInfo(), false);
+    uint32 const healthBefore = target->GetHealth();
+    uint32 const dealtDamage = Unit::DealDamage(caster, target, damage, &cleanDamage, DOT,
+        GetSpellInfo()->GetSchoolMask(), GetSpellInfo(), false);
 
     Unit::ProcSkillsAndAuras(caster, target, caster ? procAttacker : 0, procVictim, procEx, damage, BASE_ATTACK, GetSpellInfo(), nullptr, GetEffIndex(), nullptr, &dmgInfo);
 
@@ -6593,7 +6651,10 @@ void AuraEffect::HandlePeriodicHealthLeechAuraTick(Unit* target, Unit* caster) c
 
     float gainMultiplier = GetSpellInfo()->Effects[GetEffIndex()].CalcValueMultiplier(caster);
 
-    uint32 heal = uint32(caster->SpellHealingBonusDone(caster, GetSpellInfo(), uint32(new_damage * gainMultiplier), DOT, GetEffIndex(), 0.0f, GetBase()->GetStackAmount()));
+    // get the health that the target really lost, don't count overkill for heal
+    uint32 const drainedHealth = std::min(dealtDamage, healthBefore);
+    uint32 heal = uint32(caster->SpellHealingBonusDone(caster, GetSpellInfo(), uint32(drainedHealth * gainMultiplier),
+        DOT, GetEffIndex(), 0.0f, GetBase()->GetStackAmount()));
     heal = uint32(caster->SpellHealingBonusTaken(caster, GetSpellInfo(), heal, DOT, GetBase()->GetStackAmount()));
 
     HealInfo healInfo(caster, caster, heal, GetSpellInfo(), GetSpellInfo()->GetSchoolMask());
@@ -6905,8 +6966,9 @@ void AuraEffect::HandlePeriodicEnergizeAuraTick(Unit* target, Unit* caster) cons
                     GetCasterGUID().ToString(), target->GetGUID().ToString(), amount, GetId());
     int32 gain = target->ModifyPower(PowerType, amount);
 
+    // unlike an instant energize, a tick of this aura is subject to the caster's threat modifiers
     if (caster)
-        target->GetThreatMgr().ForwardThreatForAssistingMe(caster, float(gain) * 0.5f, GetSpellInfo(), true);
+        target->GetThreatMgr().ForwardThreatForAssistingMe(caster, float(gain) * 0.5f, GetSpellInfo());
 }
 
 void AuraEffect::HandlePeriodicPowerBurnAuraTick(Unit* target, Unit* caster) const
@@ -6936,6 +6998,7 @@ void AuraEffect::HandlePeriodicPowerBurnAuraTick(Unit* target, Unit* caster) con
     SpellInfo const* spellProto = GetSpellInfo();
     // maybe has to be sent different to client, but not by SMSG_PERIODICAURALOG
     SpellNonMeleeDamage damageInfo(caster, target, spellProto, spellProto->SchoolMask);
+    damageInfo.periodicLog = true;
     // no SpellDamageBonus for burn mana
     caster->CalculateSpellDamageTaken(&damageInfo, int32(gain * dmgMultiplier), spellProto);
 
@@ -7031,7 +7094,7 @@ void AuraEffect::HandleProcTriggerDamageAuraProc(AuraApplication* aurApp, ProcEv
 
     if (triggerTarget->IsImmunedToDamage(target, GetSpellInfo()))
     {
-        SendTickImmune(triggerTarget, target);
+        target->SendSpellDamageImmune(triggerTarget, GetId());
         return;
     }
 

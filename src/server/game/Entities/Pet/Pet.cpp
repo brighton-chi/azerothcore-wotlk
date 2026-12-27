@@ -1595,7 +1595,7 @@ void Pet::_LoadAuras(PreparedQueryResult result, uint32 timediff)
             }
 
             // avoid higher level auras if any, and adjust
-            SpellInfo const* scaledSpellInfo = spellInfo->GetAuraRankForLevel(GetLevel());
+            SpellInfo const* scaledSpellInfo = spellInfo->GetAuraRankForLevel(GetLevelForAuraRank());
             if (scaledSpellInfo != spellInfo)
                 spellInfo = scaledSpellInfo;
 
@@ -2430,6 +2430,15 @@ void Pet::FillPetInfo(PetStable::PetInfo* petInfo) const
 Player* Pet::GetOwner() const
 {
     return m_owner;
+}
+
+void Pet::SetActionsDisabled(bool disable)
+{
+    if (_actionsDisabled == disable)
+        return;
+
+    _actionsDisabled = disable;
+    m_owner->SendPetMode(this);
 }
 
 std::string Pet::GenerateActionBarData() const

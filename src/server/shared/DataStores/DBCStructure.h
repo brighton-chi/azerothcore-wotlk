@@ -594,7 +594,7 @@ struct BarberShopStyleEntry
     //char const*  displayNameLangMask;                     // 18
     //char const*  descriptionLang[16];                     // 19-34, all empty
     //char const*  descriptionLangMask;                     // 35
-    //float   costModifier;                                 // 36 values 1 and 0.75
+    float   costModifier;                                   // 36 hair 1, facial hair 0.75, skin 0.5
     uint32  race;                                           // 37 race
     uint32  gender;                                         // 38 0 -> male, 1 -> female
     uint32  hair_id;                                        // 39 real ID to hair/facial hair
@@ -766,14 +766,14 @@ struct CreatureDisplayInfoExtraEntry
 {
     //uint32 ID;                                            // 0
     uint32 DisplayRaceID;                                   // 1
-    //uint32 DisplaySexID;                                  // 2
+    uint32 DisplaySexID;                                    // 2
     //uint32 SkinID;                                        // 3
     //uint32 FaceID;                                        // 4
     //uint32 HairStyleID;                                   // 5
     //uint32 HairColorID;                                   // 6
     //uint32 FacialHairID;                                  // 7
     //uint32 NPCItemDisplay[11];                            // 8-18
-    //uint32 Flags;                                         // 19
+    uint32 Flags;                                           // 19
     //char const* BakeName;                                 // 20
 };
 
@@ -1444,13 +1444,20 @@ struct NamesProfanityEntry
     int32            Language;                              // 2
 };
 
+enum OverrideSpellDataFlags : uint32
+{
+    OVERRIDE_SPELL_DATA_FLAG_ALLOW_ITEMS        = 0x00000001,
+    OVERRIDE_SPELL_DATA_FLAG_ALLOW_ATTACK       = 0x00000002,
+    OVERRIDE_SPELL_DATA_FLAG_ALLOW_OTHER_SPELLS = 0x00000004
+};
+
 #define MAX_OVERRIDE_SPELL 10
 
 struct OverrideSpellDataEntry
 {
     uint32      id;                                         // 0
     uint32      spellId[MAX_OVERRIDE_SPELL];                // 1-10
-    //uint32    flags;                                      // 11
+    uint32      flags;                                      // 11
 };
 
 struct PowerDisplayEntry
@@ -1794,8 +1801,8 @@ struct SpellCastTimesEntry
 {
     uint32    ID;                                           // 0
     int32     CastTime;                                     // 1
-    //float     CastTimePerLevel;                           // 2 unsure / per skill?
-    //int32     MinCastTime;                                // 3 unsure
+    int32     CastTimePerLevel;                             // 2
+    int32     MinCastTime;                                  // 3
 };
 
 struct SpellCategoryEntry
@@ -1928,8 +1935,8 @@ struct SpellVisualEntry
     //uint32 MissileFollowGroundFlags;
     //uint32 MissileMotionId;
     //uint32 MissileTargetingKit;
-    //uint32 InstantAreaKit;
-    //uint32 ImpactAreaKit;
+    uint32 InstantAreaKit;
+    uint32 ImpactAreaKit;
     //uint32 PersistentAreaKit;
     //DBCPosition3D MissileCastOffset;
     //DBCPosition3D MissileImpactOffset;

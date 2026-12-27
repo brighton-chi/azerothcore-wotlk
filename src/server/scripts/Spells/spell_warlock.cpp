@@ -16,10 +16,12 @@
  */
 
 #include "AreaDefines.h"
+#include "Item.h"
 #include "ObjectMgr.h"
 #include "Pet.h"
 #include "PetDefines.h"
 #include "Player.h"
+#include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -96,6 +98,7 @@ enum WarlockSpells
 
 enum WarlockSpellIcons
 {
+    WARLOCK_ICON_ID_DARK_PACT                       = 154,
     WARLOCK_ICON_ID_IMPROVED_LIFE_TAP               = 208,
     WARLOCK_ICON_ID_MANA_FEED                       = 1982,
     WARLOCK_ICON_ID_DEMONIC_PACT                    = 3220
@@ -616,10 +619,16 @@ class spell_warl_create_healthstone : public SpellScript
         if (Player* caster = GetCaster()->ToPlayer())
         {
             uint8 spellRank = GetSpellInfo()->GetRank();
+            uint32 itemId = iTypes[spellRank - 1][0];
             ItemPosCountVec dest;
-            InventoryResult msg = caster->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, iTypes[spellRank - 1][0], 1, nullptr);
+            InventoryResult msg = caster->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, itemId, 1, nullptr);
             if (msg != EQUIP_ERR_OK)
-                return SPELL_FAILED_TOO_MANY_OF_ITEM;
+            {
+                if (ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(itemId))
+                    SetCastResultParam(itemTemplate->ItemLimitCategory);
+
+                return Spell::ReportCreateItemError(caster, itemId, msg);
+            }
         }
         return SPELL_CAST_OK;
     }
@@ -1474,6 +1483,12 @@ class spell_warl_glyph_of_life_tap : public AuraScript
         return ValidateSpellInfo({ SPELL_WARLOCK_GLYPH_OF_LIFE_TAP_TRIGGERED });
     }
 
+    bool CheckProc(ProcEventInfo& eventInfo)
+    {
+        SpellInfo const* spellInfo = eventInfo.GetSpellInfo();
+        return spellInfo && (spellInfo->SpellIconID == WARLOCK_ICON_ID_IMPROVED_LIFE_TAP || spellInfo->SpellIconID == WARLOCK_ICON_ID_DARK_PACT);
+    }
+
     void HandleProc(AuraEffect const* aurEff, ProcEventInfo& /*eventInfo*/)
     {
         PreventDefaultAction();
@@ -1483,6 +1498,7 @@ class spell_warl_glyph_of_life_tap : public AuraScript
 
     void Register() override
     {
+        DoCheckProc += AuraCheckProcFn(spell_warl_glyph_of_life_tap::CheckProc);
         OnEffectProc += AuraEffectProcFn(spell_warl_glyph_of_life_tap::HandleProc, EFFECT_0, SPELL_AURA_DUMMY);
     }
 };

@@ -735,10 +735,12 @@ static constexpr uint32 MAX_QUEST_MONEY_REWARDS = 10;
 typedef std::array<uint32, MAX_QUEST_MONEY_REWARDS> QuestMoneyRewardArray;
 typedef std::unordered_map<uint32, QuestMoneyRewardArray> QuestMoneyRewardStore;
 
+class CharCreateRulesTest;
 class PlayerDumpReader;
 
 class ObjectMgr
 {
+    friend class CharCreateRulesTest;
     friend class PlayerDumpReader;
 
 private:
@@ -943,6 +945,9 @@ public:
 
         return nullptr;
     }
+
+    void AddRepSpilloverTemplateForTest(uint32 factionId, RepSpilloverTemplate const& repTemplate);
+    void RemoveRepSpilloverTemplateForTest(uint32 factionId);
 
     [[nodiscard]] PointOfInterest const* GetPointOfInterest(uint32 id) const
     {
@@ -1362,6 +1367,9 @@ public:
     // For unit testing - allows populating quest locales without database
     void AddQuestLocaleForTest(uint32 entry, LocaleConstant locale, std::string title);
     void RemoveQuestLocaleForTest(uint32 entry);
+    // For unit testing - the caller removes the entry before tearing down the fixture
+    void AddCreatureTemplateForTest(CreatureTemplate const& creatureTemplate);
+    void RemoveCreatureTemplateForTest(uint32 entry);
     // For unit testing - the caller owns the quest and removes it before freeing it
     void AddQuestTemplateForTest(Quest* quest);
     void RemoveQuestTemplateForTest(uint32 questId);
@@ -1572,6 +1580,9 @@ public:
     }
 
     [[nodiscard]] uint32 GetQuestMoneyReward(uint8 level, uint32 questMoneyDifficulty) const;
+    // For unit testing - allows populating quest money rewards without database
+    void AddQuestMoneyRewardForTest(uint8 level, uint32 questMoneyDifficulty, uint32 money);
+    void RemoveQuestMoneyRewardForTest(uint8 level);
 private:
     // first free id for selected id type
     uint32 _auctionId; // pussywizard: accessed by a single thread

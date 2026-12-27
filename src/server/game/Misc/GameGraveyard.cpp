@@ -95,10 +95,11 @@ GraveyardStruct const* Graveyard::GetDefaultGraveyard(TeamId teamId)
     return GetGraveyard(teamId == TEAM_HORDE ? HORDE_GRAVEYARD : ALLIANCE_GRAVEYARD);
 }
 
-GraveyardStruct const* Graveyard::GetClosestGraveyard(Player* player, TeamId teamId, bool nearCorpse)
+GraveyardStruct const* Graveyard::GetClosestGraveyard(Player* player, TeamId teamId, bool nearCorpse, bool callHook)
 {
     uint32 graveyardOverride = 0;
-    sScriptMgr->OnPlayerBeforeChooseGraveyard(player, teamId, nearCorpse, graveyardOverride);
+    if (callHook)
+        sScriptMgr->OnPlayerBeforeChooseGraveyard(player, teamId, nearCorpse, graveyardOverride);
     if (graveyardOverride)
     {
         return GetGraveyard(graveyardOverride);
@@ -120,12 +121,11 @@ GraveyardStruct const* Graveyard::GetClosestGraveyard(Player* player, TeamId tea
     uint32 areaId = 0;
     player->GetZoneAndAreaId(zoneId, areaId);
 
-    return GetClosestGraveyard(mapId, x, y, z, teamId, areaId, zoneId,
-        player->IsClass(CLASS_DEATH_KNIGHT, CLASS_CONTEXT_GRAVEYARD));
+    return GetClosestGraveyard(mapId, x, y, z, teamId, areaId, zoneId);
 }
 
 GraveyardStruct const* Graveyard::GetClosestGraveyard(uint32 mapId, float x, float y, float z, TeamId teamId,
-    uint32 areaId, uint32 zoneId, bool isDeathKnight)
+    uint32 areaId, uint32 zoneId)
 {
     if (!zoneId && !areaId)
     {
@@ -199,18 +199,6 @@ GraveyardStruct const* Graveyard::GetClosestGraveyard(uint32 mapId, float x, flo
 
         // Skip enemy faction graveyard.
         if (!graveyardLink.IsNeutralOrFriendlyToTeam(teamId))
-        {
-            continue;
-        }
-
-        // Skip Archerus graveyards if the player isn't a Death Knight.
-        enum DeathKnightGraveyards
-        {
-            GRAVEYARD_EBON_HOLD = 1369,
-            GRAVEYARD_ARCHERUS  = 1405
-        };
-
-        if (!isDeathKnight && (graveyardLink.safeLocId == GRAVEYARD_EBON_HOLD || graveyardLink.safeLocId == GRAVEYARD_ARCHERUS))
         {
             continue;
         }

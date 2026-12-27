@@ -74,13 +74,6 @@ void WorldSession::HandleSendMail(WorldPacket& recvData)
     recvData >> receiver;
 
     recvData >> subject;
-
-    // prevent client crash
-    if (subject.find("| |") != std::string::npos || body.find("| |") != std::string::npos)
-    {
-        return;
-    }
-
     recvData >> body;
 
     recvData >> unk1;                                      // stationery?
@@ -117,6 +110,13 @@ void WorldSession::HandleSendMail(WorldPacket& recvData)
         return;
 
     Player* player = _player;
+
+    // prevent client crash
+    if (subject.find("| |") != std::string::npos || body.find("| |") != std::string::npos)
+    {
+        player->SendMailResult(0, MAIL_SEND, MAIL_ERR_INTERNAL_ERROR);
+        return;
+    }
 
     if (sWorld->getBoolConfig(CONFIG_TRIAL_RESTRICTION_MAIL) && IsTrialAccount())
     {
@@ -720,7 +720,11 @@ void WorldSession::SendMailList(bool keepShownOrder)
     if (keepShownOrder)
     {
         // The client remembers a shift-click loot by list position, so shown mail keeps its place and
-        // new mail goes below it. If a shown mail is gone the order can't be kept, so skip the push
+        // new mail goes below it. If the shown mail isn't tracked or one is gone, the order can't be
+        // kept, so skip the push
+        if (!_shownMailTracked)
+            return;
+
         for (uint32 mailId : _shownMailIds)
         {
             Mail const* mail = player->GetMail(mailId);
@@ -856,7 +860,9 @@ void WorldSession::SendMailList(bool keepShownOrder)
     SendPacket(&data);
 
     _mailListRefillTimer = 0;
-    if (sWorld->getIntConfig(CONFIG_MAIL_AUTO_REFILL_INBOX))
+    _shownMailTracked = sWorld->getIntConfig(CONFIG_MAIL_AUTO_REFILL_INBOX)
+        || sWorld->getBoolConfig(CONFIG_MAIL_PUSH_INBOX_ON_DELIVERY);
+    if (_shownMailTracked)
         _shownMailIds = std::move(shownMailIds);
     else
         _shownMailIds.clear();
